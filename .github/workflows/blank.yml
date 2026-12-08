@@ -2,8 +2,6 @@ name: Gerar APK
 
 on:
   push:
-    branches: [main, master]
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -16,12 +14,23 @@ jobs:
       - name: Baixar código
         uses: actions/checkout@v4
 
-      - name: Conferir estrutura do repositório
+      - name: Localizar projeto Android
+        id: local
         run: |
-          if [ ! -f android/gradlew ]; then
-            echo "::error::Não achei android/gradlew. As pastas 'android' e 'server' precisam estar na RAIZ do repositório."
-            ls -la
+          ARQ=$(find . -type f \( -name settings.gradle -o -name settings.gradle.kts \) -not -path '*/build/*' -not -path './.git/*' | head -1)
+          if [ -z "$ARQ" ]; then
+            echo "::error::Não achei o projeto Android (settings.gradle) no repositório. Veja a lista de arquivos abaixo."
+            find . -not -path './.git*' | head -150
             exit 1
+          fi
+          DIR=$(dirname "$ARQ")
+          echo "Projeto Android encontrado em: $DIR"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+          if [ -f "$DIR/gradlew" ] && [ -f "$DIR/gradle/wrapper/gradle-wrapper.jar" ]; then
+            echo "wrapper=sim" >> "$GITHUB_OUTPUT"
+          else
+            echo "wrapper=nao" >> "$GITHUB_OUTPUT"
+            echo "::warning::gradlew não encontrado; usando Gradle 8.9 instalado pelo workflow."
           fi
 
       - name: Instalar Java 17
@@ -30,26 +39,26 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Preparar Gradle
+      - name: Instalar Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
 
       - name: Compilar APK
-        working-directory: android
+        working-directory: ${{ steps.local.outputs.dir }}
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          if [ "${{ steps.local.outputs.wrapper }}" = "sim" ]; then
+            chmod +x gradlew
+            ./gradlew assembleDebug --no-daemon --stacktrace
+          else
+            gradle assembleDebug --no-daemon --stacktrace
+          fi
 
       - name: Renomear APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk app-motoboy.apk
+        run: cp "${{ steps.local.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk" app-motoboy.apk
 
       - name: Disponibilizar APK para download
         uses: actions/upload-artifact@v4
         with:
           name: app-motoboy
           path: app-motoboy.apk
-
-      - name: Publicar em Releases
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: app-motoboy.apk
